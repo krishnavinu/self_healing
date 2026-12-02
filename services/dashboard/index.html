@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Self-Healing Platform</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c1222;
+      --card: #151c30;
+      --line: #2a3654;
+      --text: #e7edf8;
+      --muted: #93a0b8;
+      --good: #3dd68c;
+      --bad: #ff5d73;
+      --warn: #ffc857;
+      --accent: #8eb6ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header, main { padding: 20px 28px; }
+    header { display: flex; justify-content: space-between; gap: 16px; align-items: flex-end; border-bottom: 1px solid var(--line); }
+    h1 { margin: 0; font-size: 22px; font-weight: 650; }
+    h2 { margin: 0 0 12px; font-size: 15px; font-weight: 650; }
+    p { color: var(--muted); margin: 6px 0 0; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+    button, textarea {
+      font: inherit;
+      color: var(--text);
+      background: #1c2640;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+    button { padding: 8px 12px; cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    button.danger { border-color: #6d3140; }
+    button.ok { border-color: #245c40; }
+    .grid { display: grid; grid-template-columns: 1.4fr 0.8fr; gap: 16px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+    .card, .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+    .meta { color: var(--muted); font-size: 12px; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; margin-right: 6px; }
+    .good { background: #123524; color: var(--good); }
+    .bad { background: #3a1720; color: var(--bad); }
+    .warn { background: #3a3114; color: var(--warn); }
+    .instance { padding: 8px 0; border-top: 1px solid var(--line); }
+    .instance:first-of-type { border-top: 0; }
+    ul { list-style: none; padding: 0; margin: 0; max-height: 420px; overflow: auto; }
+    li { padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+    textarea { width: 100%; min-height: 140px; padding: 10px; }
+    .note { min-height: 1.2em; color: var(--accent); font-size: 13px; }
+    @media (max-width: 900px) {
+      .grid, .split { grid-template-columns: 1fr; }
+      header, main { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Self-Healing Platform</h1>
+      <p>Health, anomaly detection, quarantine, restart, and scaling. The reviewer scores diffs locally.</p>
+    </div>
+    <div class="meta" id="updated">waiting for healer</div>
+  </header>
+  <main>
+    <div class="row">
+      <button class="danger" onclick="fault('catalog-1', 'errors')">Inject errors on catalog-1</button>
+      <button class="danger" onclick="fault('catalog-1', 'slow')">Inject latency on catalog-1</button>
+      <button class="danger" onclick="fault('catalog-1', 'crash')">Crash catalog-1</button>
+      <button class="ok" onclick="fault('catalog-1', 'healthy')">Restore catalog-1</button>
+      <button onclick="load('catalog')">Generate catalog load</button>
+    </div>
+    <div class="note" id="note"></div>
+    <div class="grid">
+      <section>
+        <h2>Replicas</h2>
+        <div class="cards" id="services"></div>
+      </section>
+      <section class="panel">
+        <h2>Healing actions</h2>
+        <ul id="actions"></ul>
+      </section>
+    </div>
+    <div class="split">
+      <section class="panel">
+        <h2>Review a diff</h2>
+        <div class="row">
+          <button onclick="fillRisky()">Sample risky diff</button>
+          <button onclick="fillClean()">Sample clean diff</button>
+          <button onclick="reviewDiff()">Review</button>
+        </div>
+        <textarea id="diff" placeholder="Paste a unified diff"></textarea>
+        <div class="note" id="review-note"></div>
+        <ul id="reviews"></ul>
+      </section>
+      <section class="panel">
+        <h2>GitHub activity and CI</h2>
+        <p class="meta" id="reviewer-status"></p>
+        <ul id="activity"></ul>
+        <ul id="pipelines"></ul>
+      </section>
+    </div>
+  </main>
+  <script>
+    const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[ch]));
+
+    function pill(ok, label) {
+      return `<span class="pill ${ok ? "good" : "bad"}">${esc(label)}</span>`;
+    }
+
+    function renderServices(status) {
+      const root = document.getElementById("services");
+      const services = status.services || [];
+      if (status.error) {
+        root.innerHTML = `<div class="card">${esc(status.error)}</div>`;
+        return;
+      }
+      if (!services.length) {
+        const extra = status.runtime_error ? `<p>${esc(status.runtime_error)}</p>` : "";
+        root.innerHTML = `<div class="card"><p>No replicas discovered yet.</p>${extra}</div>`;
+        return;
+      }
+      root.innerHTML = services.map((service) => {
+        const instances = (service.instances || []).map((item) => `
+          <div class="instance">
+            <strong>${esc(item.name)}</strong>
+            ${pill(item.healthy, item.healthy ? "up" : "down")}
+            ${item.anomaly ? `<span class="pill warn">${esc(item.reason || "anomaly")}</span>` : `<span class="pill good">steady</span>`}
+            ${pill(item.routed, item.routed ? "routed" : "quarantined")}
+            <div class="meta">latency ${esc(item.latency_ms)} ms · errors ${esc(item.error_rate)} · rps ${esc(item.rps)} · score ${esc(item.score)}</div>
+          </div>`).join("");
+        return `<article class="card">
+          <strong>${esc(service.name)}</strong>
+          <div class="meta">${esc(service.replicas)} ${service.replicas === 1 ? "replica" : "replicas"} · service rps ${esc(service.rps)} · min ${esc(service.min_replicas)} max ${esc(service.max_replicas)}</div>
+          ${instances}
+        </article>`;
+      }).join("");
+    }
+
+    function renderList(id, rows, text) {
+      const root = document.getElementById(id);
+      if (!rows.length) {
+        root.innerHTML = `<li class="meta">none yet</li>`;
+        return;
+      }
+      root.innerHTML = rows.map((row) => `<li>${text(row)}</li>`).join("");
+    }
+
+    async function refresh() {
+      const [status, actions, reviews, activity, pipelines, reviewer] = await Promise.all([
+        fetch("/api/status").then((r) => r.json()),
+        fetch("/api/actions").then((r) => r.json()),
+        fetch("/api/reviews").then((r) => r.json()),
+        fetch("/api/activity").then((r) => r.json()),
+        fetch("/api/pipelines").then((r) => r.json()),
+        fetch("/api/reviewer").then((r) => r.json())
+      ]);
+      const when = status.updated_at ? `runtime ${status.runtime} · ${status.updated_at}` : "healer unreachable";
+      document.getElementById("updated").textContent = when;
+      renderServices(status);
+      renderList("actions", actions.actions || [], (item) =>
+        `${esc(item.ts)} · <strong>${esc(item.kind)}</strong> ${esc(item.service)} ${esc(item.instance || "")} ${esc(item.detail || "")} ${item.replicas ?? ""}`);
+      renderList("reviews", reviews.reviews || [], (item) =>
+        `<strong>${esc(item.risk_level)}</strong> ${esc(item.risk_score)} · ${esc(item.title)}<div class="meta">${esc(item.summary)}</div>`);
+      renderList("activity", activity.activity || [], (item) =>
+        `${esc(item.event)} · ${esc(item.actor)} · ${esc(item.title)}`);
+      renderList("pipelines", pipelines.pipelines || [], (item) =>
+        `${esc(item.name)} · ${esc(item.status)} ${esc(item.conclusion || "")} · ${esc(item.branch)}`);
+      const reviewerStatus = reviewer.error
+        ? reviewer.error
+        : `LLM ${reviewer.llm_configured ? "on" : "off"} · GitHub ${reviewer.github_configured ? "on" : "off"} · posting reviews ${reviewer.post_reviews ? "on" : "off"}`;
+      document.getElementById("reviewer-status").textContent = reviewerStatus;
+    }
+
+    async function fault(instance, mode) {
+      note("sending " + mode + " to " + instance);
+      const response = await fetch("/api/demo/fault", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ instance, mode })
+      });
+      note(response.status + " " + await response.text());
+      refresh();
+    }
+
+    async function load(service) {
+      note("sending 40 requests through the gateway");
+      const response = await fetch("/api/demo/load", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ service, requests: 40 })
+      });
+      note(await response.text());
+      refresh();
+    }
+
+    async function reviewDiff() {
+      const diff = document.getElementById("diff").value;
+      const response = await fetch("/api/review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ diff, title: "pasted diff" })
+      });
+      document.getElementById("review-note").textContent = await response.text();
+      refresh();
+    }
+
+    function fillRisky() {
+      document.getElementById("diff").value = [
+        "diff --git a/app.py b/app.py",
+        "--- a/app.py",
+        "+++ b/app.py",
+        "@@ -1,2 +1,4 @@",
+        "+API_KEY = \"sk_live_abc123XYZ\"",
+        "+subprocess.run(cmd, shell=True)"
+      ].join("\n");
+    }
+
+    function fillClean() {
+      document.getElementById("diff").value = [
+        "diff --git a/math.py b/math.py",
+        "--- a/math.py",
+        "+++ b/math.py",
+        "@@ -1,2 +1,3 @@",
+        "+def add(a, b):",
+        "+    return a + b"
+      ].join("\n");
+    }
+
+    function note(text) { document.getElementById("note").textContent = text; }
+
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,157 @@
+name: selfhealing
+
+networks:
+  default:
+    name: selfhealing_default
+
+volumes:
+  healer-data:
+  reviewer-data:
+
+x-service: &service
+  image: selfhealing:local
+  build: .
+  restart: unless-stopped
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  catalog-1:
+    <<: *service
+    container_name: catalog-1
+    environment:
+      SERVICE_NAME: catalog
+      INSTANCE_ID: catalog-1
+    labels:
+      heal.role: workload
+      heal.service: catalog
+      heal.instance: catalog-1
+      heal.port: "8000"
+    ports:
+      - "18001:8000"
+    healthcheck: &probe
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 4s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+
+  catalog-2:
+    <<: *service
+    container_name: catalog-2
+    environment:
+      SERVICE_NAME: catalog
+      INSTANCE_ID: catalog-2
+    labels:
+      heal.role: workload
+      heal.service: catalog
+      heal.instance: catalog-2
+      heal.port: "8000"
+    ports:
+      - "18002:8000"
+    healthcheck: *probe
+
+  orders:
+    <<: *service
+    container_name: orders
+    environment:
+      SERVICE_NAME: orders
+      INSTANCE_ID: orders
+    labels:
+      heal.role: workload
+      heal.service: orders
+      heal.instance: orders
+      heal.port: "8000"
+    ports:
+      - "18011:8000"
+    healthcheck: *probe
+
+  gateway:
+    <<: *service
+    container_name: gateway
+    working_dir: /srv/services/gateway
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  healer:
+    <<: *service
+    container_name: healer
+    working_dir: /srv/services/healer
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      HEALER_RUNTIME: docker
+      DOCKER_NETWORK: selfhealing_default
+      HEALER_DB: /data/healer.db
+      PROBE_INTERVAL: "2"
+      WORKLOAD_IMAGE: selfhealing:local
+      CATALOG_MIN: "2"
+      CATALOG_MAX: "4"
+      ORDERS_MIN: "1"
+      ORDERS_MAX: "2"
+      SCALE_UP_RPS: "15"
+      SCALE_DOWN_RPS: "1"
+      RESTART_COOLDOWN: "20"
+      SCALE_COOLDOWN: "15"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - healer-data:/data
+    ports:
+      - "8090:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      catalog-1:
+        condition: service_healthy
+      catalog-2:
+        condition: service_healthy
+      orders:
+        condition: service_healthy
+
+  reviewer:
+    <<: *service
+    container_name: reviewer
+    working_dir: /srv/services/reviewer
+    environment:
+      REVIEWER_DB: /data/reviewer.db
+      REVIEWER_POLL: "1"
+      GITHUB_POLL_SECONDS: "60"
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_REPO: ${GITHUB_REPO:-}
+      POST_GITHUB_REVIEWS: ${POST_GITHUB_REVIEWS:-0}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+    volumes:
+      - reviewer-data:/data
+    ports:
+      - "8091:8000"
+
+  dashboard:
+    <<: *service
+    container_name: dashboard
+    working_dir: /srv/services/dashboard
+    environment:
+      HEALER_URL: http://healer:8000
+      REVIEWER_URL: http://reviewer:8000
+      GATEWAY_URL: http://gateway:8000
+    ports:
+      - "8080:8000"
+    depends_on:
+      - gateway
+      - healer
+      - reviewer

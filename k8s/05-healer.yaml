@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: healer
+  namespace: selfhealing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: healer
+  template:
+    metadata:
+      labels:
+        app: healer
+    spec:
+      serviceAccountName: healer
+      containers:
+        - name: healer
+          image: selfhealing:local
+          imagePullPolicy: IfNotPresent
+          workingDir: /srv/services/healer
+          ports:
+            - containerPort: 8000
+          env:
+            - name: HEALER_RUNTIME
+              value: kubernetes
+            - name: NAMESPACE
+              value: selfhealing
+            - name: REDIS_URL
+              value: redis://redis:6379/0
+            - name: HEALER_DB
+              value: /data/healer.db
+            - name: PROBE_INTERVAL
+              value: "2"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: healer
+  namespace: selfhealing
+spec:
+  selector:
+    app: healer
+  ports:
+    - port: 8000
+      targetPort: 8000

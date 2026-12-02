@@ -1,0 +1,51 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reviewer
+  namespace: selfhealing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: reviewer
+  template:
+    metadata:
+      labels:
+        app: reviewer
+    spec:
+      containers:
+        - name: reviewer
+          image: selfhealing:local
+          imagePullPolicy: IfNotPresent
+          workingDir: /srv/services/reviewer
+          ports:
+            - containerPort: 8000
+          env:
+            - name: REVIEWER_DB
+              value: /data/reviewer.db
+            - name: REVIEWER_POLL
+              value: "1"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: reviewer
+  namespace: selfhealing
+spec:
+  selector:
+    app: reviewer
+  ports:
+    - port: 8000
+      targetPort: 8000
